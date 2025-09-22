@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Парсер расписаний</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #f0f2f5;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      min-height: 100vh;
+    }
+    .container {
+      background: #fff;
+      margin: 20px;
+      padding: 20px;
+      border-radius: 12px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+      max-width: 600px;
+      width: 100%;
+    }
+    h1 {
+      font-size: 20px;
+      text-align: center;
+      margin-bottom: 15px;
+    }
+    textarea {
+      width: 100%;
+      height: 150px;
+      border-radius: 8px;
+      border: 1px solid #ccc;
+      padding: 10px;
+      font-size: 14px;
+      resize: vertical;
+    }
+    .buttons {
+      margin-top: 10px;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    button, input[type="file"]::file-selector-button {
+      flex: 1;
+      padding: 10px;
+      border: none;
+      border-radius: 8px;
+      background: #4a90e2;
+      color: white;
+      font-size: 14px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    button:hover, input[type="file"]::file-selector-button:hover {
+      background: #357abd;
+    }
+    input[type="file"] {
+      margin-bottom: 10px;
+      width: 100%;
+    }
+    pre {
+      background: #f8f9fa;
+      padding: 15px;
+      border-radius: 8px;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+      margin-top: 15px;
+      font-size: 14px;
+    }
+    @media (max-width: 480px) {
+      .container { padding: 15px; }
+      h1 { font-size: 18px; }
+      button { font-size: 13px; padding: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Парсер расписаний</h1>
+    <input type="file" id="fileInput" accept=".txt,.json" />
+    <textarea id="input" placeholder="Вставьте данные сюда..."></textarea>
+    <div class="buttons">
+      <button id="parseBtn">Парсить →</button>
+      <button id="copyBtn">Копировать</button>
+      <button id="downloadBtn">Скачать .txt</button>
+    </div>
+    <pre id="output"></pre>
+  </div>
+
+  <script>
+    const input = document.getElementById('input');
+    const output = document.getElementById('output');
+    const parseBtn = document.getElementById('parseBtn');
+    const copyBtn = document.getElementById('copyBtn');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const fileInput = document.getElementById('fileInput');
+
+    fileInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        input.value = event.target.result;
+      };
+      reader.readAsText(file);
+    });
+
+    function parseText(text) {
+      const blocks = text.trim().split(/\n\n+/);
+      return blocks.map(block => {
+        const lines = block.split(/\n+/).map(l => l.trim()).filter(Boolean);
+        const name = lines[0].replace(/:$/, '');
+        let role = '';
+        let times = [];
+        if (lines.length > 1) {
+          if (/\d{1,2}:\d{2}-\d{1,2}:\d{2}/.test(lines[1])) {
+            times = lines.slice(1);
+          } else {
+            role = lines[1];
+            times = lines.slice(2);
+          }
+        }
+        return { name, role, times };
+      });
+    }
+
+    function minutesBetween(t1, t2) {
+      const [h1, m1] = t1.split(":").map(Number);
+      const [h2, m2] = t2.split(":").map(Number);
+      return (h2*60+m2) - (h1*60+m1);
+    }
+
+    function parseJSON(json) {
+      const arr = JSON.parse(json);
+      return arr.map(obj => {
+        const name = obj.name;
+        const role = obj.type;
+        const times = [];
+        const slots = Object.keys(obj.schedule).sort();
+        if (slots.length) {
+          let start = slots[0];
+          let prev = start;
+          for (let i=1;i<slots.length;i++) {
+            const cur = slots[i];
+            const [ph,pm] = prev.split(":").map(Number);
+            const [ch,cm] = cur.split(":").map(Number);
+            const prevMins = ph*60+pm;
+            const curMins = ch*60+cm;
+            if (curMins - prevMins > 15) {
+              times.push(`${start}-${prev}`);
+              start = cur;
+            }
+            prev = cur;
+          }
+          times.push(`${start}-${prev}`);
+        }
+        return { name, role, times };
+      });
+    }
+
+    function buildOutput(data) {
+      let text = data.map(p => {
+        const t = p.times.length ? p.times.join(', ') : 'нет перерывов';
+        return `👤 ${p.name}: ${t}`; // убрали отображение статуса
+      }).join("\n");
+
+      if (data.some(p => p.role === 'substitute')) {
+        text += "\n\n" + buildStats(data);
+      }
+
+      return text;
+    }
+
+    function buildStats(data) {
+      const WORK_START = "09:45";
+      const WORK_END = "22:45";
+
+      let intervals = [];
+      data.forEach(p => {
+        p.times.forEach(r => {
+          const [s,e] = r.split("-");
+          let who = p.name;
+          if (p.role === 'substitute') {
+            who = p.name.split(' ')[0]; // первое слово из имени substitute
+          }
+          intervals.push({start: s, end: e, who});
+        });
+      });
+
+      intervals.sort((a,b)=>a.start.localeCompare(b.start));
+
+      let busyMinutes = 0;
+      let busyLines = intervals.map(i=>{
+        const mins = minutesBetween(i.start, i.end);
+        busyMinutes += mins;
+        return `    ${i.start} - ${i.end} / ${i.who}`;
+      });
+
+      let freeLines = [];
+      let freeMinutes = 0;
+      let cur = WORK_START;
+      for (let i of intervals) {
+        if (i.start>cur) {
+          const mins = minutesBetween(cur, i.start);
+          freeMinutes += mins;
+          freeLines.push(`    ${cur} - ${i.start} (${mins} мин)`);
+        }
+        if (i.end>cur) cur = i.end;
+      }
+      if (cur<WORK_END) {
+        const mins = minutesBetween(cur, WORK_END);
+        freeMinutes += mins;
+        freeLines.push(`    ${cur} - ${WORK_END} (${mins} мин)`);
+      }
+
+      return `⏰ График смен (Данил )\n\n✅ Занято: ${busyMinutes} мин\n${busyLines.join("\n")}\n\n🛋️ Свободно: ${freeMinutes} мин\n${freeLines.join("\n")}`;
+    }
+
+    parseBtn.addEventListener('click', () => {
+      const text = input.value.trim();
+      if (!text) return;
+      let data;
+      try {
+        if (text.startsWith('[') && text.endsWith(']')) {
+          data = parseJSON(text);
+        } else {
+          data = parseText(text);
+        }
+        output.textContent = buildOutput(data);
+      } catch (e) {
+        output.textContent = 'Ошибка парсинга: ' + e.message;
+      }
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      const text = output.textContent;
+      if (!text) return;
+
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(text);
+          copyBtn.textContent = 'Скопировано!';
+          setTimeout(() => copyBtn.textContent = 'Копировать', 900);
+          return;
+        } catch (e) {}
+      }
+
+      const temp = document.createElement('textarea');
+      temp.value = text;
+      document.body.appendChild(temp);
+      temp.select();
+      try { document.execCommand('copy'); } catch (err) {}
+      document.body.removeChild(temp);
+      copyBtn.textContent = 'Скопировано!';
+      setTimeout(() => copyBtn.textContent = 'Копировать', 900);
+    });
+
+    downloadBtn.addEventListener('click', () => {
+      const text = output.textContent;
+      if (!text) return;
+      const blob = new Blob([text], {type: 'text/plain'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'schedule.txt';
+      a.click();
+    });
+  </script>
+</body>
+</html>
